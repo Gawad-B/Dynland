@@ -14,6 +14,7 @@ import {AutoHide} from './autoHide.js';
 import {MenuBar} from './bar.js';
 import {BarMotion} from './barMotion.js';
 import {Bubble} from './bubble.js';
+import {NotchBubble} from './notchStack.js';
 import {Corner, Island} from './island.js';
 import {PanelBridge} from './panelBridge.js';
 import {ActivityManager} from './lib/activityManager.js';
@@ -37,19 +38,21 @@ const ACTIVITIES = {
 // Mutter keybinding names are global, so keep ours distinctive.
 const KEYBINDING = 'dynland-toggle';
 
-// At most this many activities show at once, each in its own bubble. In bar
-// layout the first is the notch's and the second a dropdown under the bar.
+// At most this many bubbles show at once. Island layout: each activity has its
+// own bubble beside the island. Bar layout: the first is the notch's (a stack
+// of long-lived activities, or one transient one) and the second a dropdown
+// under the bar (transients only).
 const MAX_BUBBLES = 2;
 const BAR_PLACEMENTS = ['notch', 'dropdown'];
 
-// Bar layout: only these long-lived activities may take the notch (the screen
-// recording is one: it lasts as long as the recording). Every
-// other one (notification, OSD, power, anything new) is transient and always
-// appears as the dropdown under the bar, even alone with the notch free.
+// Bar layout: only these long-lived activities (the screen recording is one:
+// it lasts as long as the recording) share the notch. Every other one
+// (notification, OSD, power, anything new) is transient (see _placeInBar).
 const NOTCH_ACTIVITIES = new Set([Media.ID, Prayer.ID, Recording.ID]);
-// Of those, the ones that own the notch: shown only there, never in the
-// dropdown, and they take it from any other long-lived activity.
-const OWNS_NOTCH = new Set([Recording.ID]);
+// Of those, the ones that join the stack first and are the front of the
+// closed notch for as long as they live (the recording: GNOME's own
+// indicator is kept off the bar, so its dot and time must stay visible).
+const FRONT_ACTIVITIES = new Set([Recording.ID]);
 
 // Idle pill (36px) + top margin (6px) + gap (6px), in logical pixels.
 const STRUT_HEIGHT = 48;
@@ -68,9 +71,14 @@ export default class DynlandExtension extends Extension {
     _enable() {
         this._settings = this.getSettings();
         this._activities = new Map();
-        // Bar layout: activity id -> the place it was first shown in
-        // ('notch' or 'dropdown'), for as long as it is active (_placeInBar).
-        this._barPlaces = new Map();
+        // Bar layout (_placeInBar): the long-lived activities in the order
+        // they joined the notch's stack, the transient one holding the notch
+        // and the one in the dropdown (ids), and what the bubbles showed last.
+        this._stackOrder = [];
+        this._notchTransient = null;
+        this._dropdownId = null;
+        this._notchKind = null;
+        this._shownIds = new Set();
 
         this._arrangement = this._currentArrangement();
         this._barLayout = this._arrangement !== 'island';
@@ -89,11 +97,16 @@ export default class DynlandExtension extends Extension {
         });
         this._bubbles = [];
         for (let i = 0; i < MAX_BUBBLES; i++) {
+            const deps = {onActivityError: (id, error) => this._onActivityError(id, error)};
+            if (this._barLayout && BAR_PLACEMENTS[i] === 'notch') {
+                this._bubbles.push(new NotchBubble(this._settings, this._island, deps));
+                continue;
+            }
             // Beside the island each bubble follows the one before it; in bar
-            // layout they sit over and under the notch, chained to nothing.
+            // layout the dropdown sits under the bar, chained to nothing.
             this._bubbles.push(new Bubble(this._settings, this._island,
                 this._barLayout ? null : this._bubbles.at(-1) ?? null, {
-                    onActivityError: (id, error) => this._onActivityError(id, error),
+                    ...deps,
                     placement: this._barLayout ? BAR_PLACEMENTS[i] : 'beside',
                 }));
         }
@@ -306,7 +319,11 @@ export default class DynlandExtension extends Extension {
         this._bridge = null;
         this._manager = null;
         this._activities = null;
-        this._barPlaces = null;
+        this._stackOrder = null;
+        this._notchTransient = null;
+        this._dropdownId = null;
+        this._notchKind = null;
+        this._shownIds = null;
         this._settings = null;
     }
 
@@ -366,93 +383,91 @@ export default class DynlandExtension extends Extension {
         this._island.setCompact(shown.length > 1);
     }
 
-    // Bar layout: the notch holds one activity, a dropdown under the bar a
-    // second. Long-lived activities (NOTCH_ACTIVITIES: media, the prayer
-    // countdown, the screen recording) belong in the notch; a transient one
-    // (notification, OSD, power) is shown in the notch too while nothing
-    // else is there, and drops down under the bar when the notch is taken.
-    // `active` lists the most important first (priority, newest among
-    // equals). When a long-lived and a transient activity arrive together,
-    // the long-lived one gets the notch, and of those one that owns the
-    // notch (OWNS_NOTCH: the recording) first.
+    // Bar layout. The notch shows the long-lived activities (NOTCH_ACTIVITIES:
+    // media, the prayer countdown, the screen recording) together, as a stack
+    // (NotchBubble): side by side when they fit, else one at a time, paged on
+    // hover. The dropdown under the bar is for transient activities
+    // (notification, OSD, power, anything else) only, one at a time.
     //
-    // The rule: an activity keeps the place it was first shown in for its
-    // whole life in the manager's active list (this._barPlaces). Nothing moves
-    // between the notch and the dropdown. The exceptions to "it stays shown":
-    // - a transient activity that waits displaces a long-lived one sitting in
-    //   the dropdown, which then waits and returns to the dropdown when it is
-    //   free again;
-    // - a long-lived activity that starts while a transient one holds the
-    //   notch waits for the notch (transients are short) instead of settling
-    //   in the dropdown for good; so does one that starts while an owner
-    //   holds it (the recording has the notch for as long as it lasts);
-    // - an owner is never shown in the dropdown. It takes the notch from a
-    //   long-lived activity, which waits, shown nowhere, and returns to the
-    //   notch when the owner ends (its place stays 'notch'); from a
-    //   transient one it does not, it waits for the notch like any other
-    //   long-lived activity. Transients meanwhile drop down as usual.
+    // - A long-lived activity is never in the dropdown. It joins the stack at
+    //   the end of it (join order, so nothing jumps around); one in
+    //   FRONT_ACTIVITIES (the recording) joins at the start and is the front of
+    //   the closed notch for as long as it lives.
+    // - A transient activity takes the notch (and opens its card by itself)
+    //   only when it is completely free: no stack and no other transient there.
+    //   Otherwise it drops down under the bar if the dropdown is free, else it
+    //   waits (shown nowhere) for either to free up. One shown somewhere stays
+    //   there until it ends.
+    // - A long-lived activity that arrives while a transient holds the notch
+    //   waits, shown nowhere, and joins the stack when the notch frees.
+    // - Except one in FRONT_ACTIVITIES (the recording): GNOME's own indicator
+    //   is off the bar, and a transient that never times out (a critical
+    //   notification) would hide it for good. The stack takes the notch at
+    //   once; the transient moves to the dropdown if that is free (and shows
+    //   there like any dropdown card), else it waits for the dropdown.
+    //
+    // `active` lists the most important first (priority, newest among equals).
     _placeInBar(active) {
         const [notch, dropdown] = this._bubbles;
-        const places = this._barPlaces;
-        // An activity that left the list starts afresh if it comes back.
-        for (const id of [...places.keys()]) {
-            if (!active.some(a => a.id === id))
-                places.delete(id);
+        const live = new Set(active.map(a => a.id));
+        const byId = id => active.find(a => a.id === id);
+        const longLived = id => NOTCH_ACTIVITIES.has(id);
+
+        this._stackOrder = this._stackOrder.filter(id => live.has(id));
+        for (const {id} of active) {
+            if (!longLived(id) || this._stackOrder.includes(id))
+                continue;
+            if (FRONT_ACTIVITIES.has(id))
+                this._stackOrder.unshift(id);
+            else
+                this._stackOrder.push(id);
         }
-        for (const bubble of this._bubbles) {
-            const activity = active.find(a => a.id === bubble.activity?.id);
-            if (!activity)
-                bubble.setActivity(null);
-            else if (activity.content !== bubble.activity.content)
-                bubble.setActivity(activity);
+        if (!live.has(this._notchTransient))
+            this._notchTransient = null;
+        if (!live.has(this._dropdownId))
+            this._dropdownId = null;
+
+        const stack = this._stackOrder.map(byId);
+        // The recording does not wait behind a transient holding the notch.
+        if (this._notchTransient && stack.some(a => FRONT_ACTIVITIES.has(a.id))) {
+            if (!this._dropdownId)
+                this._dropdownId = this._notchTransient;
+            this._notchTransient = null;
         }
-        const longLivedId = id => NOTCH_ACTIVITIES.has(id);
-        const ownsNotchId = id => OWNS_NOTCH.has(id);
-        const waitingNow = () => active.filter(a => !this._bubbles.some(b => b.activity?.id === a.id));
-        let arrived = false;
-        const show = (bubble, activity, place) => {
+        const waiting = () => active.filter(a => !longLived(a.id) &&
+            a.id !== this._notchTransient && a.id !== this._dropdownId);
+        if (!this._notchTransient && !stack.length)
+            this._notchTransient = waiting()[0]?.id ?? null;
+        if (!this._dropdownId)
+            this._dropdownId = waiting()[0]?.id ?? null;
+
+        // The notch: the transient holding it, else the stack. Changing what
+        // kind of thing it holds first lets it leave (and arrive again).
+        const transient = byId(this._notchTransient);
+        const kind = transient ? `transient:${transient.id}` : stack.length ? 'stack' : null;
+        if (kind !== this._notchKind) {
+            if (this._notchKind)
+                notch.setActivities([]);
+            this._notchKind = kind;
             // A short event in the notch opens its card by itself, like a
-            // phone's island; media and the countdown open on hover.
-            if (bubble === notch)
-                notch.setAutoOpen(!longLivedId(activity.id));
-            bubble.setActivity(activity);
-            places.set(activity.id, place);
-            arrived = true;
-        };
-        // An owner takes the notch from a long-lived activity in place (the
-        // bubble morphs from what it shows); the one displaced keeps its
-        // 'notch' place, so it waits for the notch and nowhere else.
-        if (notch.activity && longLivedId(notch.activity.id) && !ownsNotchId(notch.activity.id)) {
-            const owner = waitingNow().find(a => ownsNotchId(a.id));
-            if (owner)
-                show(notch, owner, 'notch');
+            // phone's island; the stack opens on hover.
+            notch.setAutoOpen(!!transient);
         }
-        // The notch: an owner first, then a long-lived activity (never one
-        // first shown in the dropdown), else a transient one not shown yet.
-        if (!notch.activity) {
-            const forNotch =
-                waitingNow().find(a => ownsNotchId(a.id)) ??
-                waitingNow().find(a => longLivedId(a.id) && places.get(a.id) !== 'dropdown') ??
-                waitingNow().find(a => !longLivedId(a.id) && !places.has(a.id));
-            if (forNotch)
-                show(notch, forNotch, 'notch');
-        }
-        if (dropdown.activity && longLivedId(dropdown.activity.id)) {
-            const transient = waitingNow().find(a => !longLivedId(a.id) && places.get(a.id) !== 'notch');
-            if (transient)
-                show(dropdown, transient, 'dropdown');
-        }
-        // Never one first shown in the notch (it leaves the notch only by
-        // ending or for an owner), never an owner; a new long-lived one waits
-        // for a notch held by a transient or by an owner.
-        const newLongLivedWait = notch.activity &&
-            (!longLivedId(notch.activity.id) || ownsNotchId(notch.activity.id));
-        const next = waitingNow().find(a => places.get(a.id) !== 'notch' && !ownsNotchId(a.id) &&
-            !(newLongLivedWait && longLivedId(a.id) && !places.has(a.id)));
-        if (!dropdown.activity && next)
-            show(dropdown, next, 'dropdown');
-        if (arrived)
+        if (transient)
+            notch.setActivities([transient]);
+        else if (stack.length)
+            notch.setActivities(stack, stack.find(a => FRONT_ACTIVITIES.has(a.id))?.id ?? null);
+
+        const inDropdown = byId(this._dropdownId);
+        if (!inDropdown && dropdown.activity)
+            dropdown.setActivity(null);
+        else if (inDropdown && (dropdown.activity?.id !== inDropdown.id || dropdown.activity.content !== inDropdown.content))
+            dropdown.setActivity(inDropdown);
+
+        const shown = new Set([...transient ? [transient.id] : stack.map(a => a.id), ...inDropdown ? [inDropdown.id] : []]);
+        if ([...shown].some(id => !this._shownIds.has(id)))
             this._autoHide?.showForActivity();
+        this._shownIds = shown;
         // The notch opens onto the pages only while it holds no activity.
         this._syncBare();
     }

@@ -218,3 +218,14 @@
    tint), with the bar-high closed size set as geometry in bubble.js. */
 .dynland-bubble.dynland-bubble-notch,
 .dynland-bubble.dynland-bubble-notch.dynland-translucent { background-color: #000000; }
+/* Several long-lived activities in the notch: when their rows do not all fit
+   closed, only the front's shows, with one tiny dot per member (the front's lit).
+   The page dots of the open card are the island's (.dynland-page-dot). */
+.dynland-stack-hint { spacing: 3px; }
+.dynland-stack-hint-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 2px;
+  background-color: rgba(255, 255, 255, 0.3);
+}
+.dynland-stack-hint-dot.dynland-stack-hint-front { background-color: #ffffff; }

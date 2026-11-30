@@ -262,7 +262,7 @@ class MorphBox extends St.BoxLayout {
         const outgoing = this._containers().filter(a => a.visible && !this._stayed.has(a));
         const nextParts = new Set(this._partsVisibleIn(key));
         const leaving = this._parts().filter(p =>
-            p.visible && !nextParts.has(p) && this._stayed.has(p.get_parent()));
+            p.visible && !nextParts.has(p) && this._inStayed(this._stayed, p));
         [...outgoing, ...leaving].forEach((actor, i) => {
             actor.ease({
                 opacity: 0,
@@ -294,7 +294,7 @@ class MorphBox extends St.BoxLayout {
         this._stayed = null;
         const incoming = this._containers().filter(a => a.visible && !stayed?.has(a));
         const arriving = this._parts().filter(p =>
-            p.visible && !partsBefore.has(p) && stayed?.has(p.get_parent()));
+            p.visible && !partsBefore.has(p) && this._inStayed(stayed, p));
         for (const actor of incoming) {
             actor.opacity = 0;
             actor.set_scale(CONTENT_IN_SCALE, CONTENT_IN_SCALE);
@@ -321,6 +321,11 @@ class MorphBox extends St.BoxLayout {
                 mode: Clutter.AnimationMode.EASE_OUT_QUAD,
             });
         }
+    }
+
+    // A part may sit deeper than directly in its container (a row in a box in it).
+    _inStayed(stayed, part) {
+        return !!stayed && [...stayed].some(container => container.contains(part));
     }
 
     /**

@@ -34,6 +34,16 @@ instead of copying it, so edits apply on the next shell restart.
 - Over the expanded island, scroll (or click the page dots) to reach the second page:
   Vitals, Apps, every other indicator and, at the end, Quick Settings.
 - Hover or click the bubble to open the activity's card.
+- In the MacBook bar layout, long-lived activities (media, the prayer countdown, screen
+  recording) share the notch instead of dropping a card under the bar: side by side while
+  their compact rows fit (with several, the closed notch keeps its size; one alone may still
+  widen it), otherwise the front one with tiny dots for the others. Hover the notch to open
+  the front one's card; with several, scroll over the card (or click a dot) to flip between
+  them, and the one you close on becomes the front (the recording always stays in front
+  while it runs). Short events (notifications,
+  volume, battery) take the notch only when it is free, else they drop down under the bar;
+  a screen recording that starts takes the notch at once, and an event holding it moves under
+  the bar (or waits for room there).
 - Screen recording (GNOME's screencast) shows in the island as a red dot and the elapsed time;
   hover for a card with a Stop button. In the MacBook bar layout it shows in the notch, which
   grows to hold it, and GNOME's own red indicator is kept off the bar while the setting

@@ -18,6 +18,9 @@
 //              compact row), fully rounded. Hovering only holds its timeout.
 // Notch and dropdown are centred in vfunc_allocate, as part of the layout
 // (like the island), never by moving them from a width handler.
+// The bar layout's notch is a NotchBubble (notchStack.js), this class with the
+// notch placement that shows a stack of long-lived activities at once; it
+// reuses everything notch-specific below (arrival, leaving, sizes).
 
 import Clutter from 'gi://Clutter';
 import Graphene from 'gi://Graphene';
