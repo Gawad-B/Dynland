@@ -63,7 +63,11 @@ instead of copying it, so edits apply on the next shell restart.
   the left after the app name, which Quick Settings items (network, volume, battery, ...)
   show on the bar beside the control-centre icon, and which show as an icon without text.
   Holding Super and dragging items on the bar rearranges them; the right side's order is
-  stored in the "Right side order" setting there.
+  stored in the "Right side order" setting there. "Battery percentage in the icon" draws the
+  bar's battery item as a battery with the charge written inside: green with a bolt only while
+  UPower reports it charging, red at 20 % or less when not charging, otherwise the bar's text
+  colour (also when fully charged or plugged in but held by a charge limit); it needs battery
+  among the Quick Settings items and a battery in the machine.
 - The island lives on the primary monitor only.
 - Panel items that have no status-area role (rare) are hidden while Dynland is enabled.
 

@@ -10,6 +10,8 @@ import Clutter from 'gi://Clutter';
 import Meta from 'gi://Meta';
 import St from 'gi://St';
 
+import {BatteryGlyph, BatteryMonitor} from './batteryIcon.js';
+
 const CONTROL_ICON = 'preferences-system-symbolic';
 
 // Every icon on the bar is this many logical pixels, whatever the font size or
@@ -415,8 +417,14 @@ export class IndicatorTrimmer {
 // sound outputs), with the rest of the grid out of sight and no dimming. An
 // indicator without a panel of its own opens the plain menu. The control icon
 // is left to the button, which opens the whole menu.
+// With the setting `bar-battery-percentage` on (and a battery present), the
+// battery item shows one BatteryGlyph, the charge written inside a battery,
+// instead of the mirrored icon.
 export class QuickSettingsCondenser {
-    constructor() {
+    /** @param {Gio.Settings} [settings] Dynland settings, for bar-battery-percentage */
+    constructor(settings = null) {
+        this._settings = settings;
+        this._monitor = null;           // BatteryMonitor, only while the glyph is wanted
         this._indicator = null;
         this._box = null;
         this._control = null;
@@ -448,6 +456,8 @@ export class QuickSettingsCondenser {
         this._indicator = indicator;
         this._box = box;
         this._shown = shownNames;
+        this._settings?.connectObject('changed::bar-battery-percentage',
+            () => this._queueSync(), this);
 
         // The control icon sits in a hoverable item of its own, so the
         // button's own highlight can stay off (stylesheet.css).
@@ -527,6 +537,9 @@ export class QuickSettingsCondenser {
                 menu.close({animate: false});
         }
         this._endDirect();
+        this._settings?.disconnectObject(this);
+        this._monitor?.stop();
+        this._monitor = null;
         menu?.disconnectObject(this);
         if (this._veto) {
             try {
@@ -641,7 +654,15 @@ export class QuickSettingsCondenser {
                 this._createEntry(name, source);
         }
 
+        this._syncMonitor();
+
         for (const entry of this._entries) {
+            if (entry.name === 'battery' && this._monitor?.present) {
+                this._showGlyph(entry);
+                continue;
+            }
+            entry.glyph?.destroy();
+            entry.glyph = null;
             const icons = this._iconsFor(entry);
             while (entry.mirrors.length < icons.length) {
                 const mirror = new St.Icon({
@@ -677,6 +698,33 @@ export class QuickSettingsCondenser {
             box.set_child_above_sibling(this._control, null);
     }
 
+    // The UPower proxy exists only while the glyph is wanted: the setting is
+    // on and the battery item exists (_sync rebuilds the entries before it
+    // calls this, so an item that just left takes the proxy along).
+    _syncMonitor() {
+        const wanted = !!this._settings?.get_boolean('bar-battery-percentage') &&
+            this._entries.some(entry => entry.name === 'battery');
+        if (wanted && !this._monitor) {
+            this._monitor = new BatteryMonitor(() => this._queueSync());
+            this._monitor.start();
+        } else if (!wanted && this._monitor) {
+            this._monitor.stop();
+            this._monitor = null;
+        }
+    }
+
+    // The battery item as one glyph and none of the mirrored icons.
+    _showGlyph(entry) {
+        while (entry.mirrors.length)
+            entry.mirrors.pop().destroy();
+        if (!entry.glyph) {
+            entry.glyph = new BatteryGlyph();
+            entry.box.add_child(entry.glyph);
+        }
+        entry.glyph.update(this._monitor.percentage, this._monitor.charging);
+        entry.item.visible = true;
+    }
+
     _watchActor(actor, ...signals) {
         if (this._watched.has(actor))
             return;
@@ -696,7 +744,7 @@ export class QuickSettingsCondenser {
         });
         const iconBox = new St.BoxLayout({style_class: 'panel-status-indicators-box'});
         item.add_child(iconBox);
-        const entry = {name, source, item, box: iconBox, mirrors: []};
+        const entry = {name, source, item, box: iconBox, mirrors: [], glyph: null};
 
         const gesture = new Clutter.ClickGesture();
         gesture.set_recognize_on_press(true);

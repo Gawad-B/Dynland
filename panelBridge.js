@@ -172,7 +172,7 @@ export class PanelBridge {
                 this._trimmer.size(indicator);
         }
         if (lent.includes('quickSettings')) {
-            this._condenser = new QuickSettingsCondenser();
+            this._condenser = new QuickSettingsCondenser(this._settings);
             this._condenser.apply(Main.panel.statusArea.quickSettings,
                 this._settings.get_strv('bar-quick-indicators'));
         }

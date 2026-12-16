@@ -229,3 +229,9 @@
   background-color: rgba(255, 255, 255, 0.3);
 }
 .dynland-stack-hint-dot.dynland-stack-hint-front { background-color: #ffffff; }
+/* The bar's battery drawn with its percentage inside (batteryIcon.js). Its size
+   is set here, 28 x 14 px (St multiplies it by the scale factor, not by text
+   scaling); the drawing follows that size. The plain fill, the faint part and
+   the digits on it take this node's text colour; the font family comes from
+   here, its size from batteryIcon.js. Green (charging) and red (low) are fixed. */
+#dynlandBar #panel .dynland-battery-glyph { width: 28px; height: 14px; padding: 0; margin: 0; }
